@@ -1,5 +1,5 @@
-import { FormEvent, useState } from "react";
-import { MapContainer, Marker, TileLayer, useMapEvents } from "react-leaflet";
+import { FormEvent, useEffect, useState } from "react";
+import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import { divIcon } from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -10,6 +10,7 @@ import {
   LockKeyhole,
   MapPin,
   Network,
+  Search,
   ShieldCheck,
   Timer,
   UploadCloud,
@@ -51,6 +52,7 @@ const states = [
 ];
 
 type Coordinates = [number, number];
+type PlaceSuggestion = { place_id: number; display_name: string; lat: string; lon: string };
 
 const caracasCenter: Coordinates = [10.4806, -66.9036];
 
@@ -86,16 +88,101 @@ function LocationPicker({ position, onChange }: { position: Coordinates | null; 
   );
 }
 
+function MapSearch({ onSelect }: { onSelect: (value: Coordinates) => void }) {
+  const map = useMap();
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState("");
+  const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
+
+  useEffect(() => {
+    const cleanQuery = query.trim();
+    if (cleanQuery.length < 3) {
+      setSuggestions([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=ve&q=${encodeURIComponent(cleanQuery)}`, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        setSuggestions(await response.json() as PlaceSuggestion[]);
+      } catch {
+        if (!controller.signal.aborted) setSuggestions([]);
+      }
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  function selectSuggestion(suggestion: PlaceSuggestion) {
+    const position: Coordinates = [Number(suggestion.lat), Number(suggestion.lon)];
+    map.flyTo(position, Math.max(map.getZoom(), 13), { duration: 1 });
+    onSelect(position);
+    setQuery(suggestion.display_name.split(",").slice(0, 3).join(", "));
+    setSuggestions([]);
+    setError("");
+  }
+
+  async function handleSearch() {
+    const cleanQuery = query.trim();
+    if (cleanQuery.length < 3) {
+      setError("Escribe al menos 3 caracteres.");
+      return;
+    }
+
+    if (suggestions[0]) {
+      selectSuggestion(suggestions[0]);
+      return;
+    }
+
+    setSearching(true);
+    setError("");
+    try {
+      const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=ve&q=${encodeURIComponent(cleanQuery)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error("search_failed");
+      const results = await response.json() as PlaceSuggestion[];
+      if (!results[0]) {
+        setError("No encontramos esa zona. Prueba con estado o municipio.");
+        return;
+      }
+      selectSuggestion(results[0]);
+    } catch {
+      setError("No pudimos buscar ahora. Marca el punto manualmente en el mapa.");
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  return (
+    <div className="map-search" onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+      <div className="map-search-form" role="search">
+        <Search aria-hidden="true" />
+        <input value={query} onChange={(event) => { setQuery(event.target.value); setError(""); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleSearch(); } }} placeholder="Busca estado, municipio o zona" aria-label="Buscar zona en el mapa" />
+        <button type="button" onClick={() => void handleSearch()} disabled={searching}>{searching ? "Buscando…" : "Buscar"}</button>
+      </div>
+      {suggestions.length > 0 && <div className="map-suggestions" role="listbox" aria-label="Sugerencias de ubicación">
+        {suggestions.map((suggestion) => <button key={suggestion.place_id} type="button" role="option" onClick={() => selectSuggestion(suggestion)}>{suggestion.display_name}</button>)}
+      </div>}
+      {error && <p className="map-search-error" role="status">{error}</p>}
+    </div>
+  );
+}
+
 function createRequestId() {
   return `WTC-${Math.floor(100000 + Math.random() * 900000)}`;
 }
 
 const whatsappReceiver = "584266159328";
-
-function maskIdNumber(value: string) {
-  const digits = value.replace(/\D/g, "");
-  return digits.length > 4 ? `****${digits.slice(-4)}` : "****";
-}
 
 export default function App() {
   const [form, setForm] = useState<FormValues>(initialForm);
@@ -131,7 +218,7 @@ export default function App() {
       "📡 NUEVA SOLICITUD DE FACTIBILIDAD - WORDTEC",
       `Código: ${nextRequestId}`,
       `Nombre completo: ${form.fullName.trim()}`,
-      `Número de cédula: ${maskIdNumber(form.idNumber)}`,
+      `Número de cédula: ${form.idNumber.trim()}`,
       `Casa o edificio: ${form.customerType === "Hogar" ? "Casa" : "Negocio"}`,
       `Dirección escrita: ${form.address.trim()}`,
       `Estado: ${form.state}`,
@@ -154,7 +241,7 @@ export default function App() {
     <main>
       <header className="site-header">
         <a className="brand" href="#inicio" aria-label="Wordtec, inicio">
-          <span className="brand-mark">W</span>
+          <span className="brand-mark"><img src="/wordtec-logo.png" alt="" /></span>
           <span><strong>Wordtec</strong><small>Fibra óptica · Venezuela</small></span>
         </a>
         <nav aria-label="Navegación principal">
@@ -232,6 +319,7 @@ export default function App() {
                 <div className="map-wrapper">
                   <MapContainer className="location-map" center={caracasCenter} zoom={11} scrollWheelZoom>
                     <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+                    <MapSearch onSelect={setLocation} />
                     <LocationPicker position={location} onChange={setLocation} />
                   </MapContainer>
                   {!location && <div className="map-hint"><MapPin /> Haz clic o mueve el mapa para marcar tu zona</div>}
@@ -249,7 +337,7 @@ export default function App() {
 
       <section className="coverage-section"><div className="coverage-card"><div><p className="eyebrow"><MapPin /> Cobertura nacional</p><h2>Una red pensada para crecer contigo.</h2><p>Wordtec coordina instalaciones de fibra óptica en todo el territorio nacional. La disponibilidad depende de la infraestructura y la ruta técnica de cada dirección.</p></div><div className="coverage-stats"><span><Wifi /><strong>Fibra óptica</strong><small>Internet estable</small></span><span><Users /><strong>Hogares y negocios</strong><small>Soluciones a medida</small></span><span><Timer /><strong>Respuesta rápida</strong><small>En aproximadamente 5 min</small></span></div></div></section>
 
-      <footer><div className="brand"><span className="brand-mark">W</span><span><strong>Wordtec</strong><small>Fibra óptica · Venezuela</small></span></div><p>Consulta de factibilidad y gestión comercial.</p><span>© 2026 Wordtec</span></footer>
+      <footer><div className="brand"><span className="brand-mark"><img src="/wordtec-logo.png" alt="" /></span><span><strong>Wordtec</strong><small>Fibra óptica · Venezuela</small></span></div><p className="footer-partner"><strong>Aliados de FullData Comunicaciones</strong><small>WORDTEC, C.A. · RIF J506574322</small></p><span>© 2026 Wordtec</span></footer>
     </main>
   );
 }
