@@ -14,4 +14,4 @@ Sitio web inicial para Wordtec, contratista de instalaciones de fibra óptica en
 
 ## Próximo paso técnico
 
-Conectar Supabase con autenticación para administradora/CEO, tabla de solicitudes, almacenamiento privado de documentos y políticas RLS. La imagen de la cédula no debe publicarse en GitHub, Netlify ni `localStorage`.
+El archivo `supabase/schema.sql` deja preparada la tabla de solicitudes, el historial de estados, los roles de administradora/CEO, las políticas RLS y el bucket privado de documentos. Después se conectará Supabase con autenticación para la administradora/CEO y una función segura para recibir la foto. La imagen de la cédula no debe publicarse en GitHub, Netlify ni `localStorage`.

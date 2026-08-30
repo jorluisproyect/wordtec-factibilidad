@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import { divIcon } from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { supabase } from "./lib/supabase";
 import {
   ArrowRight,
   CheckCircle2,
@@ -184,7 +185,249 @@ function createRequestId() {
 
 const whatsappReceiver = "584266159328";
 
+const statusOptions = [
+  "Nueva solicitud",
+  "En revisión",
+  "Factible",
+  "No factible",
+  "Cliente contactado",
+  "Instalación programada",
+  "Servicio instalado",
+] as const;
+
+type AdminRequest = {
+  id: string;
+  request_code: string;
+  full_name: string;
+  id_number: string;
+  phone: string;
+  email: string | null;
+  state: string;
+  municipality: string | null;
+  parish: string | null;
+  address: string;
+  customer_type: "Hogar" | "Negocio";
+  latitude: number | null;
+  longitude: number | null;
+  id_document_path: string | null;
+  status: string;
+  admin_notes: string | null;
+  created_at: string;
+};
+
+type StatusHistory = {
+  id: number;
+  solicitud_id: string;
+  previous_status: string | null;
+  new_status: string;
+  changed_at: string;
+};
+
+type ActivityPeriod = {
+  key: string;
+  label: string;
+  requests: number;
+  feasible: number;
+  notFeasible: number;
+};
+
+function localDay(dateValue: string | Date) {
+  const date = new Date(dateValue);
+  date.setHours(0, 0, 0, 0);
+  return date;
+}
+
+function localWeek(dateValue: string | Date) {
+  const date = localDay(dateValue);
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return date;
+}
+
+function periodKey(dateValue: string | Date, weekly: boolean) {
+  return (weekly ? localWeek(dateValue) : localDay(dateValue)).toISOString().slice(0, 10);
+}
+
+function buildActivityPeriods(requests: AdminRequest[], history: StatusHistory[], weekly: boolean): ActivityPeriod[] {
+  const count = weekly ? 8 : 7;
+  const today = weekly ? localWeek(new Date()) : localDay(new Date());
+  const periods = Array.from({ length: count }, (_, index) => {
+    const date = new Date(today);
+    date.setDate(date.getDate() - (count - 1 - index) * (weekly ? 7 : 1));
+    return date;
+  });
+  return periods.map((date) => {
+    const key = date.toISOString().slice(0, 10);
+    const periodHistory = history.filter((event) => periodKey(event.changed_at, weekly) === key);
+    const periodRequests = requests.filter((request) => periodKey(request.created_at, weekly) === key);
+    return {
+      key,
+      label: weekly
+        ? `${date.getDate()}/${date.getMonth() + 1}`
+        : date.toLocaleDateString("es-VE", { weekday: "short", day: "numeric" }).replace(".", ""),
+      requests: periodRequests.length,
+      feasible: periodHistory.filter((event) => event.new_status === "Factible").length,
+      notFeasible: periodHistory.filter((event) => event.new_status === "No factible").length,
+    };
+  });
+}
+
+function formatActivityStatus(status: string) {
+  return status === "Factible" ? "Factible" : status === "No factible" ? "No factible" : status;
+}
+
+function AdminPanel() {
+  const [email, setEmail] = useState("Wordtec2025@gmail.com");
+  const [password, setPassword] = useState("");
+  const [session, setSession] = useState<Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]>(null);
+  const [requests, setRequests] = useState<AdminRequest[]>([]);
+  const [history, setHistory] = useState<StatusHistory[]>([]);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    void supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession));
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  async function loadRequests() {
+    setLoading(true);
+    setError("");
+    const [{ data, error: loadError }, { data: historyData, error: historyError }] = await Promise.all([
+      supabase
+      .from("solicitudes")
+      .select("*")
+      .order("created_at", { ascending: false }),
+      supabase
+        .from("solicitude_status_history")
+        .select("id, solicitud_id, previous_status, new_status, changed_at")
+        .order("changed_at", { ascending: false }),
+    ]);
+    if (loadError || historyError) setError("No se pudieron cargar las solicitudes. Verifica que este usuario sea administrador.");
+    else {
+      setRequests((data ?? []) as AdminRequest[]);
+      setHistory((historyData ?? []) as StatusHistory[]);
+    }
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    if (session) void loadRequests();
+  }, [session]);
+
+  async function handleLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+    const { error: loginError } = await supabase.auth.signInWithPassword({ email, password });
+    if (loginError) setError("Correo o contraseña incorrectos.");
+    setLoading(false);
+  }
+
+  async function updateStatus(id: string, status: string) {
+    setError("");
+    setMessage("");
+    const { error: updateError } = await supabase.from("solicitudes").update({ status }).eq("id", id);
+    if (updateError) setError("No se pudo actualizar el estado.");
+    else {
+      setMessage("Estado actualizado correctamente.");
+      await loadRequests();
+    }
+  }
+
+  if (!session) {
+    return (
+      <main className="admin-page">
+        <section className="admin-login">
+          <p className="eyebrow">Wordtec · Acceso privado</p>
+          <h1>Panel de solicitudes</h1>
+          <p>Inicia sesión para revisar las solicitudes de factibilidad.</p>
+          {error && <div className="form-errors" role="alert">{error}</div>}
+          <form onSubmit={handleLogin}>
+            <label>Correo electrónico<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+            <label>Contraseña<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+            <button className="button button-primary" type="submit" disabled={loading}>{loading ? "Ingresando…" : "Ingresar al panel"}</button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
+  const dailyActivity = buildActivityPeriods(requests, history, false);
+  const weeklyActivity = buildActivityPeriods(requests, history, true);
+  const totalRequests = requests.length;
+  const feasibleRequests = requests.filter((request) => request.status === "Factible").length;
+  const notFeasibleRequests = requests.filter((request) => request.status === "No factible").length;
+  const pendingRequests = requests.filter((request) => ["Nueva solicitud", "En revisión"].includes(request.status)).length;
+  const chartMax = Math.max(...dailyActivity.flatMap((period) => [period.feasible, period.notFeasible]), 1);
+  const recentHistory = history.slice(0, 8);
+
+  return (
+    <main className="admin-page">
+      <header className="admin-header">
+        <div><p className="eyebrow">Wordtec · Panel privado</p><h1>Solicitudes de factibilidad</h1></div>
+        <div className="admin-actions"><button className="button button-secondary" type="button" onClick={() => void loadRequests()}>Actualizar</button><button className="button button-secondary" type="button" onClick={() => void supabase.auth.signOut()}>Cerrar sesión</button></div>
+      </header>
+      {error && <div className="form-errors" role="alert">{error}</div>}
+      {message && <div className="admin-message" role="status">{message}</div>}
+      {loading && <p className="admin-empty">Cargando solicitudes…</p>}
+      {!loading && requests.length === 0 && <p className="admin-empty">Todavía no hay solicitudes.</p>}
+      {!loading && requests.length > 0 && <>
+        <section className="admin-summary" aria-label="Resumen de solicitudes">
+          <div className="admin-stat"><span>Total recibidas</span><strong>{totalRequests}</strong><small>Solicitudes registradas</small></div>
+          <div className="admin-stat admin-stat-positive"><span>Factibles</span><strong>{feasibleRequests}</strong><small>Estado actual</small></div>
+          <div className="admin-stat admin-stat-negative"><span>No factibles</span><strong>{notFeasibleRequests}</strong><small>Estado actual</small></div>
+          <div className="admin-stat"><span>Pendientes</span><strong>{pendingRequests}</strong><small>Nuevas o en revisión</small></div>
+        </section>
+        <section className="admin-analytics" aria-label="Actividad de solicitudes">
+          <div className="admin-chart-card">
+            <div className="admin-section-heading"><div><p className="eyebrow">Movimiento diario</p><h2>Decisiones de los últimos 7 días</h2></div><span className="admin-legend"><i className="legend-feasible" /> Factible <i className="legend-not-feasible" /> No factible</span></div>
+            <div className="admin-bars" aria-label="Gráfica de decisiones por día">
+              {dailyActivity.map((period) => <div className="admin-bar-column" key={period.key}>
+                <div className="admin-bar-values"><span>{period.feasible}</span><span>{period.notFeasible}</span></div>
+                <div className="admin-bar-track"><i className="admin-bar feasible" style={{ height: `${period.feasible ? Math.max((period.feasible / chartMax) * 100, 7) : 0}%` }} /><i className="admin-bar not-feasible" style={{ height: `${period.notFeasible ? Math.max((period.notFeasible / chartMax) * 100, 7) : 0}%` }} /></div>
+                <small>{period.label}</small>
+              </div>)}
+            </div>
+            <p className="admin-chart-note">La gráfica se actualiza al pulsar “Actualizar” o después de cambiar un estado.</p>
+          </div>
+          <div className="admin-chart-card">
+            <div className="admin-section-heading"><div><p className="eyebrow">Resumen semanal</p><h2>Factibles por semana</h2></div></div>
+            <div className="admin-week-list">{weeklyActivity.map((period) => <div className="admin-week-row" key={period.key}><span>Semana del {period.label}</span><strong>{period.feasible}</strong><small>factible{period.feasible === 1 ? "" : "s"}</small></div>)}</div>
+          </div>
+        </section>
+        <section className="admin-activity-card">
+          <div className="admin-section-heading"><div><p className="eyebrow">Detalle</p><h2>Últimos cambios de estado</h2></div><span>{history.length} movimiento{history.length === 1 ? "" : "s"} registrado{history.length === 1 ? "" : "s"}</span></div>
+          {recentHistory.length === 0 ? <p className="admin-chart-note">Todavía no hay cambios de estado. El primer cambio aparecerá aquí.</p> : <div className="admin-activity-list">{recentHistory.map((event) => <div className="admin-activity-row" key={event.id}><span>{new Date(event.changed_at).toLocaleString("es-VE")}</span><b>{formatActivityStatus(event.previous_status ?? "Nueva solicitud")}</b><em>→</em><strong className={event.new_status === "Factible" ? "is-feasible" : event.new_status === "No factible" ? "is-not-feasible" : ""}>{formatActivityStatus(event.new_status)}</strong></div>)}</div>}
+        </section>
+      </>}
+      <section className="admin-grid">
+        {requests.map((request) => (
+          <article className="admin-card" key={request.id}>
+            <div className="admin-card-top"><strong>{request.request_code}</strong><time>{new Date(request.created_at).toLocaleString("es-VE")}</time></div>
+            <h2>{request.full_name}</h2>
+            <div className="admin-details">
+              <p><b>Cédula:</b> {request.id_number}</p>
+              <p><b>Teléfono:</b> {request.phone}</p>
+              {request.email && <p><b>Correo:</b> {request.email}</p>}
+              <p><b>Tipo:</b> {request.customer_type}</p>
+              <p><b>Ubicación:</b> {[request.state, request.municipality, request.parish].filter(Boolean).join(" · ")}</p>
+              <p><b>Dirección:</b> {request.address}</p>
+              <p><b>Coordenadas:</b> {request.latitude ?? "—"}, {request.longitude ?? "—"}</p>
+              <p><b>Foto de cédula:</b> {request.id_document_path ? "Disponible" : "Pendiente de almacenamiento privado"}</p>
+            </div>
+            <label className="admin-status">Estado<select value={request.status} onChange={(event) => void updateStatus(request.id, event.target.value)}>{statusOptions.map((status) => <option key={status} value={status}>{status}</option>)}</select></label>
+          </article>
+        ))}
+      </section>
+    </main>
+  );
+}
+
 export default function App() {
+  if (window.location.hash === "#admin") return <AdminPanel />;
+
   const [form, setForm] = useState<FormValues>(initialForm);
   const [idFile, setIdFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -192,12 +435,37 @@ export default function App() {
   const [requestId, setRequestId] = useState("");
   const [location, setLocation] = useState<Coordinates | null>(null);
   const [whatsappLink, setWhatsappLink] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [currentStatus, setCurrentStatus] = useState("Nueva solicitud");
+
+  useEffect(() => {
+    if (!submitted || !requestId) return;
+
+    let active = true;
+    const checkStatus = async () => {
+      const { data, error } = await supabase.rpc("get_public_solicitud_status", {
+        p_request_code: requestId,
+      });
+
+      if (!error && active && data?.[0]?.status) {
+        setCurrentStatus(data[0].status);
+      }
+    };
+
+    void checkStatus();
+    const timer = window.setInterval(() => void checkStatus(), 10000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [submitted, requestId]);
 
   function updateField<K extends keyof FormValues>(field: K, value: FormValues[K]) {
     setForm((current) => ({ ...current, [field]: value }));
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextErrors: string[] = [];
     if (!form.fullName.trim()) nextErrors.push("Escribe el nombre completo.");
@@ -214,6 +482,31 @@ export default function App() {
 
     const nextRequestId = createRequestId();
     const coordinates = location ? `${location[0].toFixed(6)},${location[1].toFixed(6)}` : "No indicada";
+    setSaving(true);
+
+    const { error: saveError } = await supabase.from("solicitudes").insert({
+      request_code: nextRequestId,
+      full_name: form.fullName.trim(),
+      id_number: form.idNumber.trim(),
+      phone: form.phone.trim(),
+      email: form.email.trim() || null,
+      state: form.state,
+      municipality: form.municipality.trim() || null,
+      parish: form.parish.trim() || null,
+      address: form.address.trim(),
+      customer_type: form.customerType,
+      latitude: location?.[0] ?? null,
+      longitude: location?.[1] ?? null,
+      status: "Nueva solicitud",
+    });
+
+    if (saveError) {
+      console.error("No se pudo guardar la solicitud:", saveError);
+      setErrors(["No pudimos guardar la solicitud. Revisa la conexión e inténtalo nuevamente."]);
+      setSaving(false);
+      return;
+    }
+
     const message = [
       "📡 NUEVA SOLICITUD DE FACTIBILIDAD - WORDTEC",
       `Código: ${nextRequestId}`,
@@ -231,9 +524,11 @@ export default function App() {
     ].filter(Boolean).join("\n");
     const nextWhatsappLink = `https://wa.me/${whatsappReceiver}?text=${encodeURIComponent(message)}`;
     setRequestId(nextRequestId);
+    setCurrentStatus("Nueva solicitud");
     setWhatsappLink(nextWhatsappLink);
     window.open(nextWhatsappLink, "_blank", "noopener,noreferrer");
     setSubmitted(true);
+    setSaving(false);
     window.setTimeout(() => document.getElementById("respuesta")?.scrollIntoView({ behavior: "smooth", block: "center" }), 20);
   }
 
@@ -292,9 +587,14 @@ export default function App() {
               <p className="eyebrow">Solicitud recibida</p>
               <h3>Estamos revisando tu dirección.</h3>
               <p>Tu número de solicitud es <strong>{requestId}</strong>. Wordtec responderá aproximadamente en <strong>5 minutos</strong> por el medio de contacto indicado.</p>
+              <div className="live-status" role="status" aria-live="polite">
+                <span>Estado actual</span>
+                <strong>{currentStatus}</strong>
+                <small>Esta pantalla se actualiza automáticamente.</small>
+              </div>
               <div className="success-actions">
                 {whatsappLink && <a className="button button-primary" href={whatsappLink} target="_blank" rel="noreferrer">Abrir WhatsApp para enviar <ArrowRight /></a>}
-                <button className="button button-secondary" type="button" onClick={() => { setSubmitted(false); setForm(initialForm); setIdFile(null); setLocation(null); setWhatsappLink(""); setErrors([]); }}>Enviar otra solicitud</button>
+                <button className="button button-secondary" type="button" onClick={() => { setSubmitted(false); setForm(initialForm); setIdFile(null); setLocation(null); setWhatsappLink(""); setErrors([]); setCurrentStatus("Nueva solicitud"); }}>Enviar otra solicitud</button>
               </div>
             </div>
           ) : (
@@ -329,7 +629,7 @@ export default function App() {
               <label className="file-label">Foto de la cédula *<span className="file-drop"><UploadCloud /><span>{idFile ? idFile.name : "Haz clic para adjuntar una imagen"}<small>JPG, PNG o WEBP · máximo 5 MB</small></span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setIdFile(event.target.files?.[0] ?? null)} /></span></label>
               <label className="consent"><input type="checkbox" checked={form.consent} onChange={(event) => updateField("consent", event.target.checked)} /><span>Acepto que Wordtec utilice mis datos y la imagen de mi cédula únicamente para revisar la factibilidad, contactarme y gestionar la solicitud. *</span></label>
               <p className="demo-warning"><FileImage /> Versión inicial: la conexión segura con la base privada se activará antes de recibir solicitudes reales.</p>
-              <button className="button button-primary submit-button" type="submit">Enviar solicitud de factibilidad <ArrowRight /></button>
+              <button className="button button-primary submit-button" type="submit" disabled={saving}>{saving ? "Guardando solicitud…" : "Enviar solicitud de factibilidad"} <ArrowRight /></button>
             </form>
           )}
         </div>

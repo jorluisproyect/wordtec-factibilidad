@@ -1,6 +1,4 @@
 plugins = []
-functionsDirectory = "C:\\Proyectos\\wordtec\\wordtec\\netlify\\functions"
-functionsDirectoryOrigin = "config-v1"
 headers = []
 redirects = []
 
@@ -13,7 +11,6 @@ publish = "C:\\Proyectos\\wordtec\\wordtec\\dist"
 publishOrigin = "config"
 commandOrigin = "config"
 command = "npm run build"
-functions = "C:\\Proyectos\\wordtec\\wordtec\\netlify\\functions"
 
 [build.environment]
 
