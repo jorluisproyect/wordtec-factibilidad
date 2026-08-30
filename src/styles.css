@@ -127,6 +127,7 @@ legend { margin-bottom:.55rem; }
 .success-icon svg { width:1.8rem; height:1.8rem; }
 .success-state h3 { margin:.7rem 0; color:var(--navy); font-size:2rem; letter-spacing:-.05em; }
 .success-state>p:not(.eyebrow) { max-width:470px; color:var(--muted); line-height:1.65; font-size:.86rem; }
+.success-actions { display:flex; flex-wrap:wrap; gap:.7rem; margin-top:1.25rem; }
 
 .coverage-section { padding:7rem 7vw; background:var(--navy); }
 .coverage-card { padding:3rem; display:grid; grid-template-columns:1fr 1fr; gap:4vw; color:white; background:linear-gradient(135deg,#102d49,#0b1b30); border:1px solid rgba(79,216,232,.2); border-radius:24px; }

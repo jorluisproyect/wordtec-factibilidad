@@ -90,6 +90,13 @@ function createRequestId() {
   return `WTC-${Math.floor(100000 + Math.random() * 900000)}`;
 }
 
+const whatsappReceiver = "584266159328";
+
+function maskIdNumber(value: string) {
+  const digits = value.replace(/\D/g, "");
+  return digits.length > 4 ? `****${digits.slice(-4)}` : "****";
+}
+
 export default function App() {
   const [form, setForm] = useState<FormValues>(initialForm);
   const [idFile, setIdFile] = useState<File | null>(null);
@@ -97,6 +104,7 @@ export default function App() {
   const [submitted, setSubmitted] = useState(false);
   const [requestId, setRequestId] = useState("");
   const [location, setLocation] = useState<Coordinates | null>(null);
+  const [whatsappLink, setWhatsappLink] = useState("");
 
   function updateField<K extends keyof FormValues>(field: K, value: FormValues[K]) {
     setForm((current) => ({ ...current, [field]: value }));
@@ -117,7 +125,27 @@ export default function App() {
     setErrors(nextErrors);
     if (nextErrors.length > 0) return;
 
-    setRequestId(createRequestId());
+    const nextRequestId = createRequestId();
+    const coordinates = location ? `${location[0].toFixed(6)},${location[1].toFixed(6)}` : "No indicada";
+    const message = [
+      "📡 NUEVA SOLICITUD DE FACTIBILIDAD - WORDTEC",
+      `Código: ${nextRequestId}`,
+      `Nombre completo: ${form.fullName.trim()}`,
+      `Número de cédula: ${maskIdNumber(form.idNumber)}`,
+      `Casa o edificio: ${form.customerType === "Hogar" ? "Casa" : "Negocio"}`,
+      `Dirección escrita: ${form.address.trim()}`,
+      `Estado: ${form.state}`,
+      form.municipality.trim() ? `Municipio: ${form.municipality.trim()}` : "",
+      form.parish.trim() ? `Parroquia: ${form.parish.trim()}` : "",
+      `Coordenadas: ${coordinates}`,
+      `Teléfono del prospecto: ${form.phone.trim()}`,
+      form.email.trim() ? `Correo: ${form.email.trim()}` : "",
+      "Foto de cédula: no se adjunta en esta prueba.",
+    ].filter(Boolean).join("\n");
+    const nextWhatsappLink = `https://wa.me/${whatsappReceiver}?text=${encodeURIComponent(message)}`;
+    setRequestId(nextRequestId);
+    setWhatsappLink(nextWhatsappLink);
+    window.open(nextWhatsappLink, "_blank", "noopener,noreferrer");
     setSubmitted(true);
     window.setTimeout(() => document.getElementById("respuesta")?.scrollIntoView({ behavior: "smooth", block: "center" }), 20);
   }
@@ -177,7 +205,10 @@ export default function App() {
               <p className="eyebrow">Solicitud recibida</p>
               <h3>Estamos revisando tu dirección.</h3>
               <p>Tu número de solicitud es <strong>{requestId}</strong>. Wordtec responderá aproximadamente en <strong>5 minutos</strong> por el medio de contacto indicado.</p>
-              <button className="button button-secondary" type="button" onClick={() => { setSubmitted(false); setForm(initialForm); setIdFile(null); setLocation(null); setErrors([]); }}>Enviar otra solicitud</button>
+              <div className="success-actions">
+                {whatsappLink && <a className="button button-primary" href={whatsappLink} target="_blank" rel="noreferrer">Abrir WhatsApp para enviar <ArrowRight /></a>}
+                <button className="button button-secondary" type="button" onClick={() => { setSubmitted(false); setForm(initialForm); setIdFile(null); setLocation(null); setWhatsappLink(""); setErrors([]); }}>Enviar otra solicitud</button>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleSubmit} noValidate>
